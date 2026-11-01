@@ -16,7 +16,7 @@ import api from '../../../services/api';
 import StatusChip from '../../gtacpr/StatusChip';
 import { GhostButton } from '../../gtacpr/Buttons';
 import LinkButton from '../../gtacpr/LinkButton';
-import { toLocalDateString, formatISODate, formatDisplayDate, formatStudentCount } from '../../../utils/formatters';
+import { toLocalDateString, formatISODate, formatDisplayDate, formatStudentCount, formatClockTime } from '../../../utils/formatters';
 
 interface Course {
   id: number;
@@ -108,16 +108,6 @@ const CourseCalendar: React.FC = () => {
   const handleNextMonth = () => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1));
   const handleCourseClick = (course: Course) => { setSelectedCourse(course); setDialogOpen(true); };
   const handleCloseDialog = () => { setDialogOpen(false); setSelectedCourse(null); };
-
-  const formatTime = (time: string | undefined) => {
-    if (!time) return '';
-    try {
-      const [hours, minutes] = time.split(':');
-      const hour = parseInt(hours, 10);
-      const ampm = hour >= 12 ? 'PM' : 'AM';
-      return `${hour % 12 || 12}:${minutes} ${ampm}`;
-    } catch { return time; }
-  };
 
   const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
@@ -243,7 +233,7 @@ const CourseCalendar: React.FC = () => {
                     ['Organization', selectedCourse.organizationName || 'N/A'],
                     ['Course Type', selectedCourse.courseTypeName || 'N/A'],
                     ['Date', selectedCourse.confirmedDate || selectedCourse.scheduledDate ? formatDisplayDate(selectedCourse.confirmedDate || selectedCourse.scheduledDate) : 'Not scheduled'],
-                    ['Time', selectedCourse.confirmedStartTime ? `${formatTime(selectedCourse.confirmedStartTime)} - ${formatTime(selectedCourse.confirmedEndTime)}` : 'Not set'],
+                    ['Time', selectedCourse.confirmedStartTime ? `${formatClockTime(selectedCourse.confirmedStartTime)} - ${formatClockTime(selectedCourse.confirmedEndTime)}` : 'Not set'],
                     ...(selectedCourse.status === 'confirmed' ? [['Instructor', selectedCourse.instructorName || 'Not assigned']] : []),
                     ['Students', `${formatStudentCount(selectedCourse.registeredStudents)} registered`],
                     ...(selectedCourse.location ? [['Location', selectedCourse.location]] : []),
