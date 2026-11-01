@@ -6,7 +6,7 @@ import { UserRepository } from '../repositories/UserRepository.js';
 import { emailService, type InstructorNoticeKind } from './EmailService.js';
 import { env } from '../config/env.js';
 import { torontoToday } from '../utils/torontoDate.js';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 // --- Error types ---
 
@@ -437,11 +437,43 @@ export class CourseService {
     }
   }
 
+  /**
+   * Removes the one class that belongs to this course from its instructor's day,
+   * and gives the day back as available only if nothing else is booked on it.
+   * (It used to delete every class the instructor had that day.) The class row
+   * has no link to the course, so it is matched on instructor, day, course type,
+   * organization and location, preferring the same start time.
+   */
+  private async releaseInstructorDay(conn: PoolConnection, course: RowDataPacket): Promise<void> {
+    const day = new Date(course.confirmed_date).toISOString().split('T')[0];
+    await conn.query(
+      `DELETE FROM classes
+       WHERE instructor_id = ? AND DATE(start_time) = ? AND class_type_id <=> ? AND organization_id <=> ? AND location <=> ?
+       ORDER BY (TIME(start_time) = ?) DESC, id
+       LIMIT 1`,
+      [course.instructor_id, day, course.course_type_id, course.organization_id, course.location, course.confirmed_start_time]
+    );
+    // Ask the course requests, the real record, not the class rows: an old class
+    // row that matched nothing above must not keep the day blocked for good.
+    const [rest] = await conn.query<RowDataPacket[]>(
+      `SELECT id FROM course_requests
+       WHERE instructor_id = ? AND confirmed_date = ? AND status = 'confirmed' AND id <> ? AND deleted_at IS NULL LIMIT 1`,
+      [course.instructor_id, day, course.id]
+    );
+    if (rest.length === 0) {
+      await conn.query(
+        `INSERT INTO instructor_availability (instructor_id, date, status)
+         VALUES (?, ?, 'available') ON DUPLICATE KEY UPDATE status = 'available'`,
+        [course.instructor_id, day]
+      );
+    }
+  }
+
   // --- Cancel course (admin) ---
 
   /**
    * Cancels a course; a reason is required. If an instructor was assigned, their
-   * class is removed and that day goes back to available. Invoices that are still
+   * class is removed and that day goes back to available unless they have another class on it. Invoices that are still
    * pending or overdue are cancelled too.
    */
   async cancel(courseId: number, reason: string): Promise<CourseRequest> {
@@ -472,19 +504,7 @@ export class CourseService {
 
       // Restore instructor availability if assigned
       if (course.instructor_id && course.confirmed_date) {
-        const dateStr = new Date(course.confirmed_date).toISOString().split('T')[0];
-
-        await conn.query(
-          'DELETE FROM classes WHERE instructor_id = ? AND DATE(start_time) = ?',
-          [course.instructor_id, dateStr]
-        );
-
-        await conn.query(
-          `INSERT INTO instructor_availability (instructor_id, date, status)
-           VALUES (?, ?, 'available')
-           ON DUPLICATE KEY UPDATE status = 'available'`,
-          [course.instructor_id, dateStr]
-        );
+        await this.releaseInstructorDay(conn, course);
       }
 
       // Void outstanding invoices
@@ -526,7 +546,7 @@ export class CourseService {
 
   /**
    * Moves a course to a new date, and optionally a new time or instructor. The
-   * old class is removed and the old instructor's day goes back to available;
+   * old class is removed and the old instructor's day goes back to available (unless another class is on it);
    * the new class is added and the new day is taken out of availability. Restarts
    * the class reminders. Instructors are emailed only when something they need to
    * know changed.
@@ -569,16 +589,7 @@ export class CourseService {
 
       // Clean up old class if instructor/date changed
       if (course.instructor_id && course.confirmed_date) {
-        const oldDateStr = new Date(course.confirmed_date).toISOString().split('T')[0];
-        await conn.query(
-          'DELETE FROM classes WHERE instructor_id = ? AND DATE(start_time) = ?',
-          [course.instructor_id, oldDateStr]
-        );
-        await conn.query(
-          `INSERT INTO instructor_availability (instructor_id, date, status)
-           VALUES (?, ?, 'available') ON DUPLICATE KEY UPDATE status = 'available'`,
-          [course.instructor_id, oldDateStr]
-        );
+        await this.releaseInstructorDay(conn, course);
       }
 
       // Create new class entry
