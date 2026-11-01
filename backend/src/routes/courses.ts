@@ -46,6 +46,25 @@ function handleCourseError(err: unknown, reply: FastifyReply) {
   throw err;
 }
 
+// What a course looked like before a change, for the audit log. Best effort:
+// a failed lookup must never stop the change itself.
+async function courseBefore(repo: CourseRequestRepository, id: number) {
+  try {
+    const c = await repo.findById(id);
+    if (!c) return undefined;
+    // A pending course has only the requested (scheduled) date.
+    const day = c.confirmed_date ?? c.scheduled_date;
+    return {
+      date: day ? new Date(day).toISOString().slice(0, 10) : null,
+      startTime: c.confirmed_start_time?.slice(0, 5) ?? null,
+      endTime: c.confirmed_end_time?.slice(0, 5) ?? null,
+      instructorId: c.instructor_id,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 // --- Routes ---
 
 export async function courseRoutes(app: FastifyInstance) {
@@ -145,8 +164,9 @@ export async function courseRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const body = assignInstructorSchema.parse(request.body);
     try {
+      const before = await courseBefore(courseRepo, parseInt(id));
       const course = await service.assignInstructor({ courseId: parseInt(id), ...body });
-      logAudit({ userId: request.userId, action: 'assign_instructor', entityType: 'course_request', entityId: parseInt(id), details: body, ipAddress: request.ip });
+      logAudit({ userId: request.userId, action: 'assign_instructor', entityType: 'course_request', entityId: parseInt(id), details: { ...body, before }, ipAddress: request.ip });
       return { success: true, message: 'Instructor assigned successfully', course };
     } catch (err) { return handleCourseError(err, reply); }
   });
@@ -167,8 +187,9 @@ export async function courseRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const body = rescheduleSchema.parse(request.body);
     try {
+      const before = await courseBefore(courseRepo, parseInt(id));
       const course = await service.reschedule({ courseId: parseInt(id), ...body });
-      logAudit({ userId: request.userId, action: 'reschedule_course', entityType: 'course_request', entityId: parseInt(id), details: body, ipAddress: request.ip });
+      logAudit({ userId: request.userId, action: 'reschedule_course', entityType: 'course_request', entityId: parseInt(id), details: { ...body, before }, ipAddress: request.ip });
       return { success: true, message: 'Course rescheduled successfully', course };
     } catch (err) { return handleCourseError(err, reply); }
   });
